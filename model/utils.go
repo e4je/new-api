@@ -62,6 +62,16 @@ func addNewRecord(type_ int, id int, value int) {
 	batchUpdateStores[type_][id] = sum
 }
 
+func pendingBatchUpdateDelta(type_ int, id int) int {
+	if !common.BatchUpdateEnabled {
+		return 0
+	}
+	batchUpdateLocks[type_].Lock()
+	delta := batchUpdateStores[type_][id]
+	batchUpdateLocks[type_].Unlock()
+	return delta
+}
+
 func batchUpdate() {
 	batchUpdateExecutionLock.Lock()
 	defer batchUpdateExecutionLock.Unlock()
