@@ -142,7 +142,7 @@ func TestUsageAccountingSupportsSignedDirectAndBatchDeltas(t *testing.T) {
 	require.NoError(t, DB.Select("used_quota").First(&gotChannel, channel.Id).Error)
 	assert.Equal(t, int64(850), gotChannel.UsedQuota, "batch deltas must remain queued until flush")
 
-	batchUpdate()
+	require.NoError(t, batchUpdate())
 	require.NoError(t, DB.Select("used_quota", "request_count").First(&got, user.Id).Error)
 	assert.Equal(t, 1150, got.UsedQuota)
 	assert.Equal(t, 3, got.RequestCount)
@@ -166,14 +166,14 @@ func TestSetChannelUsedQuotaReplacesStoredAndQueuedUsage(t *testing.T) {
 	UpdateChannelUsedQuota(channel.Id, 400)
 
 	require.NoError(t, SetChannelUsedQuota(channel.Id, 25))
-	batchUpdate()
+	require.NoError(t, batchUpdate())
 
 	var stored Channel
 	require.NoError(t, DB.Select("used_quota").First(&stored, channel.Id).Error)
 	assert.Equal(t, int64(25), stored.UsedQuota, "usage queued before the manual override must be discarded")
 
 	UpdateChannelUsedQuota(channel.Id, 10)
-	batchUpdate()
+	require.NoError(t, batchUpdate())
 	require.NoError(t, DB.Select("used_quota").First(&stored, channel.Id).Error)
 	assert.Equal(t, int64(35), stored.UsedQuota, "usage recorded after the manual override must be retained")
 }
@@ -182,7 +182,14 @@ func TestSetChannelUsedQuotaRejectsMissingChannel(t *testing.T) {
 	setupChannelStatusTest(t)
 	resetBatchUpdateTestState(t)
 
+	common.BatchUpdateEnabled = true
+	UpdateChannelUsedQuota(99999, 40)
 	require.ErrorIs(t, SetChannelUsedQuota(99999, 0), gorm.ErrRecordNotFound)
+	require.NoError(t, DB.Create(&Channel{Id: 99999, Name: "restored", Key: "sk-test"}).Error)
+	require.NoError(t, batchUpdate())
+	var stored Channel
+	require.NoError(t, DB.First(&stored, 99999).Error)
+	assert.Equal(t, int64(40), stored.UsedQuota, "a failed override must preserve pending usage")
 }
 
 func TestRevokeUserAccessTokenOnlyClearsLegacyToken(t *testing.T) {

@@ -1090,14 +1090,6 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 	return nil
 }
 
-func UpdateChannelUsedQuota(id int, quota int) {
-	if common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeChannelUsedQuota, id, quota)
-		return
-	}
-	updateChannelUsedQuota(id, quota)
-}
-
 // SetChannelUsedQuota replaces a channel's accumulated usage. Pending batched
 // deltas recorded before the override are discarded, while deltas recorded
 // after it remain queued for the next flush.
@@ -1109,8 +1101,22 @@ func SetChannelUsedQuota(id int, quota int64) error {
 	batchUpdateExecutionLock.Lock()
 	defer batchUpdateExecutionLock.Unlock()
 
-	batchUpdateLocks[BatchUpdateTypeChannelUsedQuota].Lock()
-	defer batchUpdateLocks[BatchUpdateTypeChannelUsedQuota].Unlock()
+	row := batchRow{BatchUpdateTypeChannelUsedQuota, id}
+	batchUpdateMu.Lock()
+	pending, queued := batchUpdateStores[row]
+	delete(batchUpdateStores, row)
+	batchUpdateMu.Unlock()
+
+	// Producers can keep recording usage while the override is being written.
+	// On failure restore the old delta alongside any newer usage.
+	applied := false
+	defer func() {
+		if !applied && queued {
+			batchUpdateMu.Lock()
+			mergeBatchDelta(row, pending)
+			batchUpdateMu.Unlock()
+		}
+	}()
 
 	result := DB.Model(&Channel{}).Where("id = ?", id).Update("used_quota", quota)
 	if result.Error != nil {
@@ -1126,15 +1132,22 @@ func SetChannelUsedQuota(id int, quota int64) error {
 		}
 	}
 
-	delete(batchUpdateStores[BatchUpdateTypeChannelUsedQuota], id)
+	applied = true
 	return nil
 }
 
-func updateChannelUsedQuota(id int, quota int) {
-	err := DB.Model(&Channel{}).Where("id = ?", id).Update("used_quota", gorm.Expr("used_quota + ?", quota)).Error
-	if err != nil {
+func UpdateChannelUsedQuota(id int, quota int) {
+	if common.BatchUpdateEnabled {
+		addNewRecord(BatchUpdateTypeChannelUsedQuota, id, quota)
+		return
+	}
+	if err := updateChannelUsedQuota(DB, id, quota); err != nil {
 		common.SysLog(common.LogText("failed to update channel used quota: channel_id=%d, delta_quota=%d, error=%v", id, quota, err))
 	}
+}
+
+func updateChannelUsedQuota(db *gorm.DB, id, quota int) error {
+	return db.Model(&Channel{}).Where("id = ?", id).Update("used_quota", gorm.Expr("used_quota + ?", quota)).Error
 }
 
 func DeleteChannelByStatus(status int64) (int64, error) {
